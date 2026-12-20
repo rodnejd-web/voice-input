@@ -75,11 +75,20 @@ function listen() {
   rec.lang = 'ko-KR'; rec.continuous = true; rec.interimResults = true;
   rec.onstart = () => { listening = true; $('mic').classList.add('on'); stat('듣는 중… 말하세요'); };
   rec.onresult = e => {
-    midText = '';
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const t = e.results[i][0].transcript;
-      if (e.results[i].isFinal) finalText = (finalText + ' ' + t).trim(); else midText += t;
+    // 매번 전체 결과로 다시 만듦. 안드로이드 크롬은 "버터" "버터 한" "버터 한 갑"처럼
+    // 지금까지 말한 걸 통째로 새 결과로 또 보내므로, 앞 결과를 이어서 늘린 것이면 앞 것을 버림.
+    const out = [];
+    const sq = s => s.replace(/\s+/g, '');
+    for (let i = 0; i < e.results.length; i++) {
+      const t = e.results[i][0].transcript.trim();
+      if (!t) continue;
+      const prev = out[out.length - 1];
+      if (prev && sq(t).startsWith(sq(prev.t))) out.pop();          // 앞 결과를 늘린 것 → 앞 것 버림
+      else if (prev && sq(prev.t).startsWith(sq(t))) continue;     // 앞 결과의 일부 → 버림
+      out.push({ t, fin: e.results[i].isFinal });
     }
+    finalText = out.filter(x => x.fin).map(x => x.t).join(' ');
+    midText = out.filter(x => !x.fin).map(x => x.t).join(' ');
     show();
     clearTimeout(timer);
     timer = setTimeout(send, SILENCE_MS);
