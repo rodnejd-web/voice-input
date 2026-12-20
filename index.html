@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>음성 입력</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: 24px; background: #1f3a5f; color: #fff; font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; }
+  #ctx { font-size: 16px; opacity: .8; margin-bottom: 18px; text-align: center; }
+  #mic { width: 168px; height: 168px; border-radius: 50%; border: 0; font-size: 72px; background: #2a6b4a; color: #fff;
+    box-shadow: 0 0 0 0 rgba(255,255,255,.5); }
+  #mic.on { background: #c0392b; animation: pulse 1.3s infinite; }
+  @keyframes pulse { 70% { box-shadow: 0 0 0 26px rgba(255,255,255,0); } 100% { box-shadow: 0 0 0 0 rgba(255,255,255,0); } }
+  #stat { margin-top: 22px; font-size: 20px; font-weight: 700; text-align: center; }
+  #heard { margin-top: 16px; width: 100%; max-width: 520px; min-height: 64px; background: rgba(255,255,255,.12); border-radius: 12px;
+    padding: 14px; font-size: 19px; line-height: 1.5; }
+  #heard .mid { opacity: .6; }
+  .btns { display: flex; gap: 12px; width: 100%; max-width: 520px; margin-top: 18px; }
+  .btns button { flex: 1; padding: 18px 0; font-size: 18px; font-weight: 700; border: 0; border-radius: 14px; }
+  #done { background: #fff; color: #1f3a5f; }
+  #cancel { background: rgba(255,255,255,.18); color: #fff; }
+  #hint { margin-top: 16px; font-size: 14px; opacity: .75; text-align: center; max-width: 520px; }
+</style>
+</head>
+<body>
+<div id="ctx"></div>
+<button id="mic" type="button">🎤</button>
+<div id="stat">준비 중…</div>
+<div id="heard"></div>
+<div class="btns"><button id="cancel" type="button">취소</button><button id="done" type="button">완료</button></div>
+<div id="hint">예: "양배추 21키로, 당근 10바이10 20키로" · 말을 멈추면 자동으로 넣고 닫혀요</div>
+<script>
+// 웹앱(구글 Apps Script)은 마이크를 못 써서, 이 창에서 듣고 글자만 웹앱으로 돌려보낸다.
+// 이 페이지는 받아쓴 글자만 다루고 아무것도 저장하거나 서버로 보내지 않는다.
+const $ = id => document.getElementById(id);
+const ctx = new URLSearchParams(location.search).get('t');
+if (ctx) $('ctx').textContent = ctx;
+const SILENCE_MS = 1800;      // 마지막 말 뒤 이만큼 조용하면 자동으로 넣고 닫음
+let rec = null, finalText = '', midText = '', timer = null, sent = false, listening = false;
+
+function show() {
+  $('heard').innerHTML = esc(finalText) + (midText ? ' <span class="mid">' + esc(midText) + '</span>' : '');
+}
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function stat(t) { $('stat').textContent = t; }
+
+function send() {
+  if (sent) return;
+  const text = (finalText + ' ' + midText).trim();
+  stop();
+  if (!text) { stat('들린 말이 없어요. 🎤를 눌러 다시 말하세요'); return; }
+  if (window.opener && !window.opener.closed) {
+    sent = true;
+    window.opener.postMessage({ type: 'voice-input', text }, '*');
+    stat('넣었어요 ✅');
+    setTimeout(() => { window.close(); stat('넣었어요 ✅ 이 창을 닫고 웹앱으로 돌아가세요'); }, 400);
+  } else {
+    stat('웹앱 창을 찾지 못했어요. 웹앱의 🎤 버튼으로 다시 열어 주세요');
+  }
+}
+function stop() {
+  clearTimeout(timer);
+  listening = false; $('mic').classList.remove('on');
+  if (rec) { try { rec.stop(); } catch (e) {} }
+}
+function listen() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { stat('이 브라우저는 음성 인식이 안 돼요 (크롬에서 열어 주세요)'); return; }
+  if (listening) return;
+  sent = false;
+  rec = new SR();
+  rec.lang = 'ko-KR'; rec.continuous = true; rec.interimResults = true;
+  rec.onstart = () => { listening = true; $('mic').classList.add('on'); stat('듣는 중… 말하세요'); };
+  rec.onresult = e => {
+    midText = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const t = e.results[i][0].transcript;
+      if (e.results[i].isFinal) finalText = (finalText + ' ' + t).trim(); else midText += t;
+    }
+    show();
+    clearTimeout(timer);
+    timer = setTimeout(send, SILENCE_MS);
+  };
+  rec.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') stat('마이크가 허용되지 않았어요. 주소창 왼쪽 아이콘 → 권한 → 마이크 허용');
+    else if (e.error === 'no-speech') stat('말이 안 들렸어요. 🎤를 눌러 다시 말하세요');
+    else if (e.error !== 'aborted') stat('음성 인식 오류: ' + e.error);
+  };
+  rec.onend = () => {
+    listening = false; $('mic').classList.remove('on');
+    if (!sent && (finalText || midText)) send();          // 크롬이 스스로 멈춰도 들린 말은 넣음
+  };
+  try { rec.start(); } catch (e) { stat('🎤를 눌러 시작하세요'); }
+}
+
+$('mic').onclick = () => { if (listening) send(); else { finalText = midText = ''; show(); listen(); } };
+$('done').onclick = send;
+$('cancel').onclick = () => { stop(); sent = true; window.close(); stat('취소했어요. 이 창을 닫아 주세요'); };
+listen();
+</script>
+</body>
+</html>
